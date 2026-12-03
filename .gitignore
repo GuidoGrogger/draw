@@ -10,3 +10,7 @@ node_modules/
 
 # Lokale SQLite-Datenbank (Dev)
 server/data/
+
+# Go-Binärdatei (go build in server/)
+server/server
+server/draw-guess
