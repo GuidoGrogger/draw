@@ -1,53 +1,66 @@
-# Draw & Guess — Container-Image (Backend + statisches web/).
+# Draw & Guess — Container-Image (Go-Backend + statisches web/).
 #
 # Das Image beschreibt nur, WIE dieser Code baut und läuft. Wo er läuft
 # (Server, Domain, Ports, nginx) steht bewusst nicht hier — dieses Repo ist
 # öffentlich, die Betriebs-Konfiguration liegt woanders.
 #
-# web/ muss mit ins Image: der Server importiert die Wortliste aus
-# web/src/words.js. Ausgeliefert wird das Frontend in Produktion zwar von
-# nginx direkt aus dem Quellbaum, aber der Node-Server kann es auch selbst
-# (GET /*) — damit läuft das Image auch standalone:
+# web/ muss mit ins Image: der Server liest die Wortliste aus
+# web/src/words.js. Ausgeliefert wird das Frontend in Produktion von nginx,
+# der Server kann es aber auch selbst (GET /*) — so läuft das Image auch
+# standalone:
 #
 #   docker build -t draw-guess .
 #   docker run --rm -p 8790:8790 -e FAKE_GUESSER=1 draw-guess
-FROM node:22-slim
 
-RUN groupadd -g 10001 draw && useradd -u 10001 -g draw -M -s /usr/sbin/nologin draw \
+# Test-Gate im Bau: ein roter Test baut kein Image, der laufende Container
+# bleibt unangetastet.
+FROM golang:1.27-alpine AS build
+WORKDIR /src/server
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/*.go ./
+COPY web /src/web
+RUN go vet ./... && go test ./... \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/draw-guess .
+
+# Die `claude`-CLI ist nur der Rückfall, wenn der Direktweg zur Messages-API
+# nicht erlaubt ist. Sie kommt als Einzeldatei aus ihrem npm-Plattformpaket,
+# geprüft gegen die festgenagelte Prüfsumme — Node braucht es dafür nicht.
+# Neue Version: CLAUDE_VERSION und CLAUDE_SHA256 (des .tgz) zusammen ändern.
+FROM debian:bookworm-slim AS cli
+ARG CLAUDE_VERSION=2.1.334
+ARG CLAUDE_SHA256=7c9da03e96071b6ae1e235cd284e38ac88560270ad0edc3aeaf53eeb2e124511
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL -o /tmp/cc.tgz "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${CLAUDE_VERSION}.tgz" \
+ && echo "${CLAUDE_SHA256}  /tmp/cc.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/cc.tgz -C /tmp package/claude \
+ && install -m 0755 /tmp/package/claude /usr/local/bin/claude
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 10001 draw && useradd -u 10001 -g draw -M -s /usr/sbin/nologin draw \
  && mkdir -p /data && chown draw:draw /data
-
-WORKDIR /app/server
-
-# Erst die Modul-Dateien: so bleibt der Dependency-Layer (inkl. des nativen
-# better-sqlite3-Builds) über Code-Änderungen hinweg im Cache.
-COPY server/package.json server/package-lock.json ./
-# --ignore-scripts: better-sqlite3 ab v12 bringt die nativen Binaries fertig
-# in prebuilds/ mit; ohne den Schalter ruft npm trotzdem node-gyp auf, und das
-# Slim-Image hat kein Python. Ob das Binary lädt, prüft das Test-Gate unten.
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-
-COPY server/src ./src
+COPY --from=cli /usr/local/bin/claude /usr/local/bin/claude
+COPY --from=build /out/draw-guess /app/server/draw-guess
 COPY web /app/web
-
-# Test-Gate am Artefakt (es gibt keine Testsuite): kein Image mit
-# Syntaxfehlern. Scheitert der Check, scheitert der Build — und der laufende
-# Container bleibt unangetastet.
-RUN for f in src/*.js; do node --check "$f"; done \
- && node -e "new (require('better-sqlite3'))(':memory:').prepare('select 1').get()"
 
 USER draw:draw
 
-# HOME=/tmp: der Agent-SDK-Fallback in guesser.js will ein beschreibbares
-# Home; das Dateisystem darf ansonsten read-only eingehängt werden.
+# HOME=/tmp: die CLI will ein beschreibbares Home; das Dateisystem darf
+# ansonsten read-only eingehängt werden.
 ENV PORT=8790 \
     BIND_ADDR=0.0.0.0 \
     DB_PATH=/data/draw-guess.sqlite \
-    HOME=/tmp
+    WEB_DIR=/app/web \
+    HOME=/tmp \
+    CLAUDE_BIN=/usr/local/bin/claude \
+    DISABLE_AUTOUPDATER=1
 
 EXPOSE 8790
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8790)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    CMD ["/app/server/draw-guess", "healthz"]
 
-CMD ["node", "src/index.js"]
+CMD ["/app/server/draw-guess"]

@@ -20,13 +20,15 @@ statische Frontend als auch das Backend (`/api` + `/ws`) aus.
   **Social-Feed** der zuletzt gewonnenen Runden: Zeichnung (animiertes
   Stroke-Replay), Begriff, Spieler und benötigte Zeit. Im UI steht ein
   Hinweis, dass Name und Siege öffentlich angezeigt werden können.
-- **Backend** (`server/`): Node-Service mit **SQLite** (`better-sqlite3`,
-  `DB_PATH`, Standard `server/data/draw-guess.sqlite`).
+- **Backend** (`server/`): Go-Dienst mit **SQLite** (`modernc.org/sqlite`,
+  reines Go; `DB_PATH`, Standard `server/data/draw-guess.sqlite`). Bis
+  2026-12 war es Node — Schema, Datei und HTTP-/WS-Vertrag sind dieselben.
   - `POST /api/guess` schickt den Canvas-Snapshot als Bild-Content-Block
-    direkt an **Claude über das Agent SDK** (Modell: Haiku 4.5,
-    konfigurierbar) — eine einzige Modell-Runde, ohne Tools. So wird das
+    direkt an **Claude** (Modell: Haiku 4.5, konfigurierbar) — ein Aufruf
+    der Messages-API, eine Modell-Runde ohne Tools. So wird das
     **Plan-Kontingent** genutzt (`CLAUDE_CODE_OAUTH_TOKEN`), alternativ
-    ein API-Key.
+    ein API-Key; ist der Direktweg nicht erlaubt, springt die `claude`-CLI
+    ein (im Image enthalten).
     Die **Kosten jedes Checks** (`total_cost_usd`) werden pro Session in der
     DB festgehalten.
   - **Monatslimit**: Standard **20 €/Monat** (im Admin-Backend änderbar).
@@ -68,17 +70,17 @@ statische Frontend als auch das Backend (`/api` + `/ws`) aus.
 ## Lokal entwickeln
 
 ```bash
-cd server && npm install
-ADMIN_CODE=admin CLAUDE_CODE_OAUTH_TOKEN=... node src/index.js
+cd server && go test ./...
+ADMIN_CODE=admin CLAUDE_CODE_OAUTH_TOKEN=... go run .
 # → http://127.0.0.1:8790 (serviert auch das Frontend, /admin = Dashboard)
 
 # Ohne echte KI testen (Fake-Guesser, kostenlos):
-ADMIN_CODE=admin FAKE_GUESSER=1 FAKE_ALWAYS_HIT=1 node src/index.js
+ADMIN_CODE=admin FAKE_GUESSER=1 FAKE_ALWAYS_HIT=1 go run .
 ```
 
 Env-Variablen: `ADMIN_CODE` (Admin-Backend), `MONITORING_TOKEN` (Bearer-Token für
 `GET /api/monitoring/summary`, nur Zahlen; leer = Endpunkt aus), `CLAUDE_CODE_OAUTH_TOKEN` /
-`ANTHROPIC_API_KEY`, `GUESS_MODEL`, `PORT`, `DB_PATH`, `BIND_ADDR`
+`ANTHROPIC_API_KEY`, `GUESS_MODEL`, `PORT`, `DB_PATH`, `WEB_DIR`, `CLAUDE_BIN`, `BIND_ADDR`
 (Default `127.0.0.1`; im Container `0.0.0.0`),
 `FAKE_GUESSER` / `FAKE_ALWAYS_HIT` (nur Dev).
 
